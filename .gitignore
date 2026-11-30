@@ -1,0 +1,27 @@
+
+# Python cache files
+__pycache__/
+*.py[cod]
+
+# Virtual environments
+.venv/
+venv/
+
+# IDE settings
+.vscode/
+.idea/
+
+# Environment variables and secrets
+.env
+
+# Recorded videos
+recordings/*
+!recordings/.gitkeep
+
+# Log files
+logs/*
+!logs/.gitkeep
+
+# Generated results
+results/*
+!results/.gitkeep
