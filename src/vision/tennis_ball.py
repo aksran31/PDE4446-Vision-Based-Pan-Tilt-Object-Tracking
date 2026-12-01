@@ -83,13 +83,16 @@ def detect_ball(frame, lower, upper):
     if cv2.contourArea(contour) < MIN_AREA:
         return None, None, mask
 
-    M = cv2.moments(contour)
+    epsilon = 0.01 * cv2.arcLength(contour, True)
+    smooth_contour = cv2.approxPolyDP(contour, epsilon, True)
+
+    M = cv2.moments(smooth_contour)
     if M["m00"] == 0:
         return None, None, mask
 
     cx = int(M["m10"] / M["m00"])
     cy = int(M["m01"] / M["m00"])
-    return (cx, cy), contour, mask
+    return (cx, cy), smooth_contour, mask
 
 
 def main():
