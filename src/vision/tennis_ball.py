@@ -1,98 +1,64 @@
-"""
-tennisball.py - Object A detector (orange tennis/ping-pong ball).
-
-Method (based on the lecturer's colour tracker, tidied up):
-  1. Blur the frame to reduce noise.
-  2. Convert BGR -> HSV.
-  3. Threshold with cv2.inRange() using HSV trackbars.
-  4. Clean the mask with opening and closing.
-  5. Find contours and keep the largest one above a minimum area.
-  6. Centre of the contour from image moments.
-
-Keys:  q / Esc = quit,   m = print the current HSV values.
-"""
-
 import cv2
 import numpy as np
 
-# Camera settings
 CAMERA_INDEX = 1
 FRAME_WIDTH = 640
 FRAME_HEIGHT = 480
 
-# Starting HSV range (your tuned values - adjust with the trackbars)
-DEFAULT_HSV = {
-    "Low H": 9, "High H": 42,
-    "Low S": 170, "High S": 255,
-    "Low V": 199, "High V": 255,
-}
-
-MIN_AREA = 1500          # ignore blobs smaller than this (pixels^2)
-KERNEL = np.ones((5, 5), np.uint8)
-
-WINDOW_MASK = "Orange Detection Mask"
-WINDOW_VIDEO = "Object A - Orange Ball"
+# Tune these HSV bounds to your lighting and orange ball
+LOWER_ORANGE = np.array([5, 120, 110], dtype=np.uint8)
+UPPER_ORANGE = np.array([25, 255, 255], dtype=np.uint8)
 
 
-def nothing(_):
-    """Trackbar callback (not needed, we read the positions in the loop)."""
-    pass
-
-
-def create_trackbars():
-    """Create the HSV trackbars in the mask window."""
-    cv2.namedWindow(WINDOW_MASK)
-    for name, value in DEFAULT_HSV.items():
-        max_val = 179 if "H" in name else 255
-        cv2.createTrackbar(name, WINDOW_MASK, value, max_val, nothing)
-
-
-def read_hsv_range():
-    """Read the trackbars and return (lower, upper) HSV arrays."""
-    lower = np.array([
-        cv2.getTrackbarPos("Low H", WINDOW_MASK),
-        cv2.getTrackbarPos("Low S", WINDOW_MASK),
-        cv2.getTrackbarPos("Low V", WINDOW_MASK),
-    ])
-    upper = np.array([
-        cv2.getTrackbarPos("High H", WINDOW_MASK),
-        cv2.getTrackbarPos("High S", WINDOW_MASK),
-        cv2.getTrackbarPos("High V", WINDOW_MASK),
-    ])
-    return lower, upper
-
-
-def detect_ball(frame, lower, upper):
-    """
-    Find the orange ball in a BGR frame.
-    Returns (centre, contour, mask). centre and contour are None if not found.
-    """
+def detect_orange_ball(frame: np.ndarray, min_area: float = 400.0, min_circularity: float = 0.65):
+    """Detects a distinct orange ball and returns (found, cx, cy, bbox, smooth_contour, mask)."""
     blurred = cv2.GaussianBlur(frame, (7, 7), 0)
     hsv = cv2.cvtColor(blurred, cv2.COLOR_BGR2HSV)
+    mask = cv2.inRange(hsv, LOWER_ORANGE, UPPER_ORANGE)
 
-    mask = cv2.inRange(hsv, lower, upper)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, KERNEL)    # remove specks
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, KERNEL)   # fill small holes
+    kernel = np.ones((5, 5), np.uint8)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel, iterations=1)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel, iterations=2)
 
-    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL,
-                                   cv2.CHAIN_APPROX_SIMPLE)
-    if not contours:
-        return None, None, mask
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
-    contour = max(contours, key=cv2.contourArea)    # biggest orange blob
-    if cv2.contourArea(contour) < MIN_AREA:
-        return None, None, mask
+    best_candidate = None
+    best_score = -1.0
 
-    epsilon = 0.01 * cv2.arcLength(contour, True)
-    smooth_contour = cv2.approxPolyDP(contour, epsilon, True)
+    for cnt in contours:
+        area = cv2.contourArea(cnt)
+        if area < min_area:
+            continue
 
-    M = cv2.moments(smooth_contour)
-    if M["m00"] == 0:
-        return None, None, mask
+        perimeter = cv2.arcLength(cnt, True)
+        if perimeter <= 1e-5:
+            continue
 
-    cx = int(M["m10"] / M["m00"])
-    cy = int(M["m01"] / M["m00"])
-    return (cx, cy), smooth_contour, mask
+        circularity = 4.0 * np.pi * area / (perimeter * perimeter)
+        if circularity < min_circularity:
+            continue
+
+        moments = cv2.moments(cnt)
+        if moments["m00"] == 0:
+            continue
+
+        cx = int(moments["m10"] / moments["m00"])
+        cy = int(moments["m01"] / moments["m00"])
+
+        epsilon = 0.01 * perimeter
+        smooth_cnt = cv2.approxPolyDP(cnt, epsilon, True)
+        bbox = cv2.boundingRect(smooth_cnt)
+
+        score = area * circularity
+        if score > best_score:
+            best_score = score
+            best_candidate = (True, cx, cy, bbox, smooth_cnt)
+
+    if best_candidate is None:
+        return False, None, None, None, None, mask
+
+    found, cx, cy, bbox, smooth_cnt = best_candidate
+    return found, cx, cy, bbox, smooth_cnt, mask
 
 
 def main():
@@ -101,11 +67,10 @@ def main():
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, FRAME_HEIGHT)
 
     if not cap.isOpened():
-        print("Error: Cannot open webcam.")
+        print(f"Error: Cannot open camera {CAMERA_INDEX}.")
         return
 
-    create_trackbars()
-    print("Orange ball detection started. Q/Esc = quit, M = print HSV values.")
+    print("Object A (Orange Ball) detection started. Press 'q' to quit.")
 
     while True:
         ret, frame = cap.read()
@@ -113,27 +78,34 @@ def main():
             print("Error: Cannot read camera frame.")
             break
 
-        lower, upper = read_hsv_range()
-        centre, contour, mask = detect_ball(frame, lower, upper)
+        h_frame, w_frame = frame.shape[:2]
+        center_x, center_y = w_frame // 2, h_frame // 2
 
-        if centre is not None:
-            cx, cy = centre
-            x, y, w, h = cv2.boundingRect(contour)
-            cv2.drawContours(frame, [contour], -1, (0, 255, 0), 2)
-            cv2.circle(frame, (cx, cy), 6, (0, 0, 255), -1)
-            cv2.putText(frame, f"Orange Ball: ({cx}, {cy})", (x, max(y - 10, 15)),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2)
-        else:
-            cv2.putText(frame, "No ball detected", (10, 25),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
+        found, cx, cy, bbox, smooth_cnt, mask = detect_orange_ball(frame)
 
-        cv2.imshow(WINDOW_VIDEO, frame)
-        cv2.imshow(WINDOW_MASK, mask)
+        # Draw frame centre reference
+        cv2.drawMarker(frame, (center_x, center_y), (255, 255, 0), cv2.MARKER_CROSS, 16, 2)
 
-        key = cv2.waitKey(1) & 0xFF
-        if key == ord("m"):
-            print("Lower:", lower, "Upper:", upper)
-        if key == ord("q") or key == 27:
+        if found:
+            x, y, w, h = bbox
+            cv2.drawContours(frame, [smooth_cnt], -1, (0, 255, 0), 2)
+            cv2.rectangle(frame, (x, y), (x + w, y + h), (0, 200, 0), 1)
+            cv2.circle(frame, (cx, cy), 5, (0, 0, 255), -1)
+            cv2.line(frame, (center_x, center_y), (cx, cy), (0, 255, 255), 2)
+            cv2.putText(
+                frame,
+                f"Orange Ball ({cx}, {cy})",
+                (x, max(20, y - 10)),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.55,
+                (0, 255, 0),
+                2,
+            )
+
+        cv2.imshow("Object A - Orange Ball", frame)
+        cv2.imshow("Orange Mask", mask)
+
+        if (cv2.waitKey(1) & 0xFF) == ord("q"):
             break
 
     cap.release()
