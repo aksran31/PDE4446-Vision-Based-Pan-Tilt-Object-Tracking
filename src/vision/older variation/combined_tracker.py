@@ -23,7 +23,7 @@ FRAME_WIDTH = 640
 FRAME_HEIGHT = 480
 
 # Set True only when connected to Arduino running PanTiltSerial at 115200 baud
-ENABLE_SERIAL = False
+ENABLE_SERIAL = True
 SERIAL_PORT = "COM3"
 SERIAL_BAUD = 115200
 
