@@ -16,7 +16,7 @@ Examples (run from the project root):
 
 Keys: 0 auto-identify | 1 tennis ball | 2 football | 3 bow
       k Kalman on/off | space motion on/off | c recentre | t tune window
-      l lighting fix on/off | s save tuned values | q or Esc quit
+      m mask window on/off | l lighting fix on/off | s save tuned values | q or Esc quit
 """
 
 import argparse
@@ -36,6 +36,7 @@ from src.evaluation.evaluation import (MetricsLogger, format_summary,   # noqa: 
 from src.hardware.pan_tilt_controller import (MockRig, SerialRig,       # noqa: E402
                                               find_arduino_port,
                                               list_serial_ports)
+from src.interface.mask_panel import MaskWindow                        # noqa: E402
 from src.interface.tuner import Tuner                                  # noqa: E402
 from src.tracking.kalman_tracker import KalmanTracker                  # noqa: E402
 from src.tracking.object_classifier import ObjectClassifier            # noqa: E402
@@ -57,6 +58,7 @@ def parse_args():
     ap.add_argument("--port", help="serial port, e.g. COM5 (auto-detected if omitted)")
     ap.add_argument("--list-ports", action="store_true", help="list serial ports and exit")
     ap.add_argument("--no-kalman", action="store_true", help="start with Kalman off")
+    ap.add_argument("--no-masks", action="store_true", help="start with mask window off")
     ap.add_argument("--invert-pan", action="store_true")
     ap.add_argument("--invert-tilt", action="store_true")
     ap.add_argument("--loop", action="store_true", help="loop a video file")
@@ -120,13 +122,14 @@ def create_control_window():
     cv2.createTrackbar("Slew x100", WIN_CTRL, int(config.MAX_SLEW_PER_S * 100), 400, noop)
     cv2.createTrackbar("KF Accel", WIN_CTRL, int(config.KF_ACCEL_SIGMA), 3000, noop)
     cv2.createTrackbar("KF Meas x10", WIN_CTRL, int(config.KF_MEAS_SIGMA * 10), 200, noop)
-    panel = np.zeros((130, 460, 3), np.uint8)
+    panel = np.zeros((155, 480, 3), np.uint8)
     for i, line in enumerate(["0 auto  1 ball  2 football  3 bow",
                               "k Kalman   space motion on/off",
-                              "c recentre   t tune detector   l light fix",
-                              "s save tuned values   q/Esc quit"]):
-        cv2.putText(panel, line, (10, 25 + 28 * i), cv2.FONT_HERSHEY_SIMPLEX,
-                    0.55, (200, 200, 200), 1)
+                              "c recentre   t tune detector   m masks",
+                              "l light fix   s save tuned values",
+                              "q/Esc quit"]):
+        cv2.putText(panel, line, (10, 24 + 26 * i), cv2.FONT_HERSHEY_SIMPLEX,
+                    0.52, (200, 200, 200), 1)
     cv2.imshow(WIN_CTRL, panel)
 
 
@@ -175,7 +178,8 @@ def draw_overlay(frame, det, raw, est, target, info):
     put(frame, f"CMD pan {info['pan']:+.3f}  tilt {info['tilt']:+.3f}", 98, (0, 255, 255))
     put(frame, f"Kalman {'ON' if info['kalman'] else 'OFF'}   "
                f"motion {'ON' if info['motion'] else 'PAUSED'}", 118)
-    put(frame, f"Light fix: {'ON' if get_light_normalise() else 'OFF'}", 158)
+    put(frame, f"Light fix: {'ON' if get_light_normalise() else 'OFF'}   "
+               f"Masks: {'ON' if info['masks'] else 'OFF'}", 158)
     put(frame, f"Rig: {info['rig']}", 138,
         (0, 0, 255) if "ERROR" in info["rig"] else (255, 255, 255))
 
@@ -205,6 +209,7 @@ def main():
     servo = PanTiltServo(sign_pan=config.PAN_SIGN * (-1.0 if args.invert_pan else 1.0),
                          sign_tilt=config.TILT_SIGN * (-1.0 if args.invert_tilt else 1.0))
     tuner = Tuner()
+    mask_win = MaskWindow(enabled=not args.no_masks)
 
     log_path = args.log or (config.RESULTS_DIR /
                             f"run_{datetime.now():%Y%m%d_%H%M%S}.csv")
@@ -258,6 +263,13 @@ def main():
                         tuner.close()
             raw = det.center if det else None
 
+            if gui and mask_win.enabled:
+                per_obj = {
+                    k: (det if k == label else d.detect(frame))
+                    for k, d in detectors.items()
+                }
+                mask_win.show(detectors, per_obj)
+
             # 2) filter
             if use_kalman:
                 est, state = kf.step(raw, dt)
@@ -295,7 +307,8 @@ def main():
             if gui or args.record:
                 info = dict(label=label, mode=classifier.mode, state=state, fps=fps_ema,
                             loop_ms=loop_ms, err=err_px, pan=sent_pan, tilt=sent_tilt,
-                            kalman=use_kalman, motion=motion_on, rig=rig.status_text())
+                            kalman=use_kalman, motion=motion_on, masks=mask_win.enabled,
+                            rig=rig.status_text())
                 draw_overlay(frame, det, raw, est, target, info)
             if args.record:
                 if writer is None:
@@ -332,6 +345,8 @@ def main():
                         tuner.close()
                     elif label:
                         tuner.open(detectors[label])
+                elif key == ord("m"):
+                    mask_win.toggle()
                 elif key == ord("l"):
                     set_light_normalise(not get_light_normalise())
                 elif key == ord("s") and label:
@@ -346,6 +361,7 @@ def main():
             writer.release()
         logger.close()
         if gui:
+            mask_win.close()
             cv2.destroyAllWindows()
 
     rows = load_csv(log_path)

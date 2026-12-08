@@ -1,13 +1,5 @@
 """
-bow.py - Object C detector: purple polka-dot bow hair clip (not spherical).
-
-Idea:
-  1. purple colour mask (HSV) finds the fabric.
-  2. the outline is replaced by its CONVEX HULL: the bow's folds and the
-     narrow middle make the raw outline change a lot as it rotates, the hull
-     is much more stable, so the centre does not jump.
-  3. identity check: a plain purple object has no white dots. We count white
-     pixels inside the outline; a polka-dot bow has a few percent.
+bow.py - Object C detector: purple polka-dot bow hair clip.
 """
 
 import cv2
@@ -35,34 +27,50 @@ class BowDetector(BaseDetector):
         hsv = self.to_hsv(frame)
         _, s, v = cv2.split(hsv)
 
-        mask = cv2.inRange(hsv, (p["Low H"], p["Low S"], p["Low V"]),
-                           (p["High H"], p["High S"], p["High V"]))
+        low_h = min(p["Low H"], p["High H"])
+        high_h = max(p["Low H"], p["High H"])
+        low_s = min(p["Low S"], p["High S"])
+        high_s = max(p["Low S"], p["High S"])
+        low_v = min(p["Low V"], p["High V"])
+        high_v = max(p["Low V"], p["High V"])
+
+        mask = cv2.inRange(hsv, (low_h, low_s, low_v), (high_h, high_s, high_v))
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, OPEN_K)
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, CLOSE_K)
         self.last_mask = mask
 
-        white = (((s <= p["White S Max"]) & (v >= p["White V Min"]))
-                 .astype(np.uint8)) * 255
+        white = ((s <= p["White S Max"]) & (v >= p["White V Min"])).astype(np.uint8)
 
-        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL,
-                                       cv2.CHAIN_APPROX_SIMPLE)
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         best = None
+        min_dots = p["Min Dots %"] / 100.0
+
         for c in contours:
             area = cv2.contourArea(c)
             if area < p["Min Area"]:
                 continue
 
-            filled = np.zeros(mask.shape, np.uint8)
-            cv2.drawContours(filled, [c], -1, 255, -1)
-            n = max(cv2.countNonZero(filled), 1)
-            dots_frac = cv2.countNonZero(cv2.bitwise_and(white, filled)) / n
-            if dots_frac < p["Min Dots %"] / 100.0:
-                continue                      # purple, but no white dots
+            x, y, w, h = cv2.boundingRect(c)
+            if w <= 0 or h <= 0:
+                continue
+
+            local_cnt = c.copy()
+            local_cnt[:, :, 0] -= x
+            local_cnt[:, :, 1] -= y
+
+            filled = np.zeros((h, w), dtype=np.uint8)
+            cv2.drawContours(filled, [local_cnt], -1, 1, -1)
+            n = max(int(np.count_nonzero(filled)), 1)
+
+            dots_frac = float(np.count_nonzero(white[y:y + h, x:x + w] & filled)) / n
+            if dots_frac < min_dots:
+                continue
 
             hull = cv2.convexHull(c)
             hull_area = cv2.contourArea(hull)
-            solidity = area / hull_area if hull_area > 0 else 0.0
+            solidity = (area / hull_area) if hull_area > 0 else 0.0
             score = 0.5 * min(1.0, dots_frac / 0.08) + 0.5 * solidity
+
             if best is None or score > best[0]:
                 best = (score, hull)
 
