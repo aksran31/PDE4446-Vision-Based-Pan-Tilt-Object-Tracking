@@ -84,3 +84,53 @@ class PanTiltServo:
         self.pan = 0.0
         self.tilt = 0.0
         self.hold()
+
+    def sync(self, pan, tilt):
+        """Anti-wind-up: start the next step from what the rig REALLY sent.
+
+        The rig slew-limits (and sometimes skips) commands. Without this the
+        internal command kept running ahead of the camera and then overshot.
+        """
+        self.pan, self.tilt = pan, tilt
+
+
+class DirectionWatch:
+    """Spots a pan or tilt axis that is wired / calibrated the wrong way round.
+
+    When an axis is reversed the camera turns AWAY from the object, so the
+    error keeps growing while the command keeps moving - until it slams into
+    the end stop. This watches for exactly that and raises a flag (the UI shows
+    a warning: press X / Y to flip that axis). It only warns, never flips.
+    """
+
+    WARN_AFTER_S = 0.8
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.bad_time = {"pan": 0.0, "tilt": 0.0}
+        self.prev = None
+
+    def update(self, err_x, err_y, pan, tilt, limit_pan, limit_tilt, dt):
+        """Call once per frame while TRACKING with motion on."""
+        if self.prev is not None:
+            pex, pey, ppan, ptilt = self.prev
+            for axis, e, pe, c, pc, lim in (("pan", err_x, pex, pan, ppan, limit_pan),
+                                            ("tilt", err_y, pey, tilt, ptilt, limit_tilt)):
+                moving = abs(c - pc) > 1e-4
+                error_growing = abs(e) > 0.25 and abs(e) > abs(pe) + 0.002
+                stuck_at_end = abs(c) >= lim - 1e-3 and abs(e) > 0.5
+                if (moving and error_growing) or stuck_at_end:
+                    self.bad_time[axis] += dt
+                else:
+                    self.bad_time[axis] = max(0.0, self.bad_time[axis] - 2 * dt)
+        self.prev = (err_x, err_y, pan, tilt)
+
+    def pause(self):
+        """No target this frame: forget the previous sample."""
+        self.prev = None
+
+    def suspicious(self):
+        """List of axes ("pan"/"tilt") that look reversed."""
+        return [a for a, t in self.bad_time.items() if t >= self.WARN_AFTER_S]

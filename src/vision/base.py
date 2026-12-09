@@ -89,6 +89,10 @@ class BaseDetector:
             if key in data:
                 self.params[key] = int(data[key])
 
+    def reset_params(self):
+        """Back to the built-in defaults (key r). Press s afterwards to keep them."""
+        self.params = {k: v[0] for k, v in self.DEFAULTS.items()}
+
     def save_params(self):
         config.CONFIG_DIR.mkdir(exist_ok=True)
         self._file().write_text(json.dumps(self.params, indent=2))

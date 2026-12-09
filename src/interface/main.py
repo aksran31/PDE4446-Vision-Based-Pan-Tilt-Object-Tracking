@@ -15,8 +15,14 @@ Examples (run from the project root):
   python -m src.interface.main --source recordings/test.avi --headless
 
 Keys: 0 auto-identify | 1 tennis ball | 2 football | 3 bow
+      x flip pan direction | y flip tilt direction | + / - speed
       k Kalman on/off | space motion on/off | c recentre | t tune window
-      m mask window on/off | l lighting fix on/off | s save tuned values | q or Esc quit
+      r reset detector to defaults | a advanced control window
+      m mask window on/off | l lighting fix on/off | s save settings | q or Esc quit
+
+Tip: if the camera runs AWAY from the object (to the end stop), that axis is
+reversed - press x (pan) or y (tilt), then s to remember it. A red warning
+appears on screen when this is detected.
 """
 
 import argparse
@@ -36,16 +42,16 @@ from src.evaluation.evaluation import (MetricsLogger, format_summary,   # noqa: 
 from src.hardware.pan_tilt_controller import (MockRig, SerialRig,       # noqa: E402
                                               find_arduino_port,
                                               list_serial_ports)
+from src.interface.controls import Controls                            # noqa: E402
 from src.interface.mask_panel import MaskWindow                        # noqa: E402
 from src.interface.tuner import Tuner                                  # noqa: E402
 from src.tracking.kalman_tracker import KalmanTracker                  # noqa: E402
 from src.tracking.object_classifier import ObjectClassifier            # noqa: E402
-from src.tracking.pid_controller import PanTiltServo                   # noqa: E402
+from src.tracking.pid_controller import DirectionWatch, PanTiltServo   # noqa: E402
 from src.vision import build_detectors                                 # noqa: E402
 from src.vision.base import get_light_normalise, set_light_normalise   # noqa: E402
 
 WIN_MAIN = "Pan-Tilt Tracker"
-WIN_CTRL = "Controls"
 
 
 def parse_args():
@@ -80,6 +86,9 @@ def open_source(text, lock_exposure=False):
         cap = cv2.VideoCapture(text)
     elif sys.platform == "win32":
         cap = cv2.VideoCapture(int(text), cv2.CAP_DSHOW)   # faster/more reliable on Windows
+        if not cap.isOpened():                             # some webcams dislike DSHOW
+            cap.release()
+            cap = cv2.VideoCapture(int(text), cv2.CAP_ANY)
     else:
         cap = cv2.VideoCapture(int(text))
     if not is_file:
@@ -110,40 +119,6 @@ def make_rig(args):
         return None
 
 
-def create_control_window():
-    """Trackbars for the control and Kalman parameters + a key-help panel."""
-    cv2.namedWindow(WIN_CTRL)
-    noop = lambda _: None
-    cv2.createTrackbar("Kp x100", WIN_CTRL, int(config.KP * 100), 400, noop)
-    cv2.createTrackbar("Ki x100", WIN_CTRL, int(config.KI * 100), 100, noop)
-    cv2.createTrackbar("Kd x100", WIN_CTRL, int(config.KD * 100), 100, noop)
-    cv2.createTrackbar("Deadband x1000", WIN_CTRL, int(config.DEADBAND * 1000), 100, noop)
-    cv2.createTrackbar("Latency ms", WIN_CTRL, int(config.LATENCY_S * 1000), 300, noop)
-    cv2.createTrackbar("Slew x100", WIN_CTRL, int(config.MAX_SLEW_PER_S * 100), 400, noop)
-    cv2.createTrackbar("KF Accel", WIN_CTRL, int(config.KF_ACCEL_SIGMA), 3000, noop)
-    cv2.createTrackbar("KF Meas x10", WIN_CTRL, int(config.KF_MEAS_SIGMA * 10), 200, noop)
-    panel = np.zeros((155, 480, 3), np.uint8)
-    for i, line in enumerate(["0 auto  1 ball  2 football  3 bow",
-                              "k Kalman   space motion on/off",
-                              "c recentre   t tune detector   m masks",
-                              "l light fix   s save tuned values",
-                              "q/Esc quit"]):
-        cv2.putText(panel, line, (10, 24 + 26 * i), cv2.FONT_HERSHEY_SIMPLEX,
-                    0.52, (200, 200, 200), 1)
-    cv2.imshow(WIN_CTRL, panel)
-
-
-def read_controls(servo, kf, rig):
-    """Apply the trackbar values. Returns the latency (seconds)."""
-    g = lambda name: max(0, cv2.getTrackbarPos(name, WIN_CTRL))
-    servo.set_gains(g("Kp x100") / 100.0, g("Ki x100") / 100.0,
-                    g("Kd x100") / 100.0, g("Deadband x1000") / 1000.0)
-    rig.max_slew = max(0.1, g("Slew x100") / 100.0)
-    kf.accel_sigma = float(max(1, g("KF Accel")))
-    kf.meas_sigma = max(0.5, g("KF Meas x10") / 10.0)
-    return g("Latency ms") / 1000.0
-
-
 def put(frame, text, y, color=(255, 255, 255)):
     """Text with a dark outline so it is readable on any background."""
     cv2.putText(frame, text, (8, y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 3)
@@ -169,22 +144,36 @@ def draw_overlay(frame, det, raw, est, target, info):
     if target is not None:
         cv2.line(frame, centre, (int(target[0]), int(target[1])), (0, 255, 255), 1)
 
+    if info.get("aim") is not None and info["aim"] != centre:
+        cv2.drawMarker(frame, info["aim"], (0, 255, 255), cv2.MARKER_TILTED_CROSS, 16, 2)
+
     state_color = {"TRACKING": (0, 255, 0), "COASTING": (0, 200, 255),
+                   "ACQUIRING": (255, 200, 0),
                    "LOST": (0, 0, 255)}.get(info["state"], (255, 255, 255))
     put(frame, f"Object: {info['label'] or '-'}   mode: {info['mode']}", 18)
     put(frame, f"State: {info['state']}", 38, state_color)
     put(frame, f"FPS {info['fps']:.1f}   loop {info['loop_ms']:.1f} ms", 58)
     put(frame, f"Error px: {info['err']}", 78)
     put(frame, f"CMD pan {info['pan']:+.3f}  tilt {info['tilt']:+.3f}", 98, (0, 255, 255))
-    put(frame, f"Kalman {'ON' if info['kalman'] else 'OFF'}   "
+    put(frame, f"Kalman {s'ON' if info['kalman'] else 'OFF'}   "
                f"motion {'ON' if info['motion'] else 'PAUSED'}", 118)
     put(frame, f"Light fix: {'ON' if get_light_normalise() else 'OFF'}   "
                f"Masks: {'ON' if info['masks'] else 'OFF'}", 158)
     put(frame, f"Rig: {info['rig']}", 138,
         (0, 0, 255) if "ERROR" in info["rig"] else (255, 255, 255))
+    put(frame, info["controls"], 178, (255, 255, 0))
+    if info.get("message"):
+        put(frame, info["message"], 198, (0, 255, 255))
+    for i, axis in enumerate(info.get("wrong_way", [])):
+        key = "X" if axis == "pan" else "Y"
+        text = f"{axis.upper()} seems REVERSED (camera runs away) - press {key}"
+        y = h - 20 - 30 * i
+        cv2.putText(frame, text, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 0, 0), 4)
+        cv2.putText(frame, text, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 0, 255), 2)
 
 
-def main():
+def main(extra_setup=None):
+    """extra_setup(detectors) - optional hook (used by main2.py for its overrides)."""
     args = parse_args()
     if args.list_ports:
         for p in list_serial_ports():
@@ -203,11 +192,13 @@ def main():
         return 1
 
     detectors = build_detectors()
+    if extra_setup is not None:
+        extra_setup(detectors)
     classifier = ObjectClassifier(detectors, mode=args.mode)
     kf = KalmanTracker()
     use_kalman = not args.no_kalman
-    servo = PanTiltServo(sign_pan=config.PAN_SIGN * (-1.0 if args.invert_pan else 1.0),
-                         sign_tilt=config.TILT_SIGN * (-1.0 if args.invert_tilt else 1.0))
+    servo = PanTiltServo()
+    watch = DirectionWatch()
     tuner = Tuner()
     mask_win = MaskWindow(enabled=not args.no_masks)
 
@@ -219,9 +210,10 @@ def main():
     gui = not args.headless
     if gui:
         cv2.namedWindow(WIN_MAIN)
-        create_control_window()
+    controls = Controls(gui=gui, invert_pan=args.invert_pan, invert_tilt=args.invert_tilt)
 
     latency = config.LATENCY_S
+    message, message_until = "", 0.0
     motion_on = True
     prev_label = None
     fps_ema = 0.0
@@ -247,14 +239,16 @@ def main():
             fps_ema = inst_fps if fps_ema == 0 else 0.9 * fps_ema + 0.1 * inst_fps
 
             if gui:
-                latency = read_controls(servo, kf, rig)
+                controls.read()
                 tuner.update()
+            latency = controls.apply(servo, kf, rig, w)
 
             # 1) identify + locate
             label, det = classifier.process(frame)
             if label != prev_label:                   # new object: restart the filters
                 kf.reset()
                 servo.hold()
+                watch.reset()
                 prev_label = label
                 if tuner.is_open:
                     if label:
@@ -280,16 +274,29 @@ def main():
                 state = "TRACKING" if raw is not None else "LOST"
 
             # 3) control (hold still when there is no target)
+            #    aim point = frame centre + trim (for an off-centre camera mount)
             err_px = "-"
+            trim_x, trim_y = controls.trim()
+            aim = (int(w / 2 + trim_x), int(h / 2 + trim_y))
+            tracking = target is not None and motion_on and state != "COASTING"
             if target is not None and motion_on:
                 tx = min(max(target[0], 0), w - 1)
                 ty = min(max(target[1], 0), h - 1)
-                pan, tilt = servo.update((tx - w / 2) / (w / 2), (ty - h / 2) / (h / 2), dt)
+                ex_n = (tx - aim[0]) / (w / 2)
+                ey_n = (ty - aim[1]) / (h / 2)
+                pan, tilt = servo.update(ex_n, ey_n, dt)
             else:
                 pan, tilt = servo.hold()
 
-            # 4) send safely to the rig
+            # 4) send safely to the rig, then sync the controller to what was
+            #    really sent (anti-wind-up: no overshoot after slew limiting)
             sent_pan, sent_tilt = rig.command(pan, tilt)
+            servo.sync(sent_pan, sent_tilt)
+            if tracking:
+                watch.update(ex_n, ey_n, sent_pan, sent_tilt,
+                             rig.limit_pan, rig.limit_tilt, dt)
+            else:
+                watch.pause()
             loop_ms = (time.perf_counter() - t_read) * 1000.0
 
             # 5) log + display
@@ -308,7 +315,9 @@ def main():
                 info = dict(label=label, mode=classifier.mode, state=state, fps=fps_ema,
                             loop_ms=loop_ms, err=err_px, pan=sent_pan, tilt=sent_tilt,
                             kalman=use_kalman, motion=motion_on, masks=mask_win.enabled,
-                            rig=rig.status_text())
+                            rig=rig.status_text(), controls=controls.summary(),
+                            aim=aim, wrong_way=watch.suspicious(),
+                            message=message if time.monotonic() < message_until else "")
                 draw_overlay(frame, det, raw, est, target, info)
             if args.record:
                 if writer is None:
@@ -323,6 +332,12 @@ def main():
                 if is_file:                           # play a video at its own speed
                     wait = max(1, int((1.0 / src_fps - (time.perf_counter() - t_read)) * 1000))
                 key = cv2.waitKey(wait) & 0xFF
+                msg = controls.handle_key(key) if key != 255 else None
+                if msg:
+                    message, message_until = msg, time.monotonic() + 2.0
+                    if key in (ord("x"), ord("y")):
+                        watch.reset()
+                    continue
                 if key in (ord("q"), 27):
                     break
                 elif key == ord("0"):
@@ -340,6 +355,7 @@ def main():
                     motion_on = not motion_on
                 elif key == ord("c"):
                     servo.recentre()
+                    watch.reset()
                 elif key == ord("t"):
                     if tuner.is_open:
                         tuner.close()
@@ -349,8 +365,16 @@ def main():
                     mask_win.toggle()
                 elif key == ord("l"):
                     set_light_normalise(not get_light_normalise())
-                elif key == ord("s") and label:
-                    detectors[label].save_params()
+                elif key == ord("r") and label:
+                    detectors[label].reset_params()
+                    if tuner.is_open:
+                        tuner.open(detectors[label])      # refresh its sliders
+                    message, message_until = f"{label}: defaults restored", time.monotonic() + 2.0
+                elif key == ord("s"):
+                    controls.save()
+                    if label:
+                        detectors[label].save_params()
+                    message, message_until = "Settings saved", time.monotonic() + 2.0
     except KeyboardInterrupt:
         print("Interrupted.")
     finally:
@@ -361,6 +385,7 @@ def main():
             writer.release()
         logger.close()
         if gui:
+            controls.close()
             mask_win.close()
             cv2.destroyAllWindows()
 

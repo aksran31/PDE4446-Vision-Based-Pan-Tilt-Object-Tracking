@@ -10,6 +10,9 @@ What it gives the system:
                   camera/serial/servo delay
   * gating      - a detection far from the prediction is treated as a false
                   detection and ignored (unless it keeps repeating)
+  * confirmation- a NEW track only starts after `confirm_frames` detections in
+                  a row at roughly the same place (status ACQUIRING until
+                  then), so a one-frame false detection never moves the camera
 """
 
 import numpy as np
@@ -22,12 +25,14 @@ class KalmanTracker:
                  meas_sigma=config.KF_MEAS_SIGMA,
                  max_misses=config.KF_MAX_MISSES,
                  gate_px=config.KF_GATE_PX,
-                 max_rejects=config.KF_MAX_REJECTS):
+                 max_rejects=config.KF_MAX_REJECTS,
+                 confirm_frames=config.KF_CONFIRM_FRAMES):
         self.accel_sigma = accel_sigma    # process noise (how manoeuvrable)
         self.meas_sigma = meas_sigma      # measurement noise (detector jitter)
         self.max_misses = max_misses
         self.gate_px = gate_px
         self.max_rejects = max_rejects
+        self.confirm_frames = max(1, int(confirm_frames))
         self.reset()
 
     def reset(self):
@@ -36,6 +41,8 @@ class KalmanTracker:
         self.P = None
         self.misses = 0
         self.rejects = 0
+        self._cand = None          # candidate position while ACQUIRING
+        self._cand_count = 0
 
     # ---- internal maths ----
     def _init(self, z):
@@ -93,7 +100,15 @@ class KalmanTracker:
         dt = max(dt, 1e-3)
         if self.x is None:
             if meas is None:
+                self._cand, self._cand_count = None, 0
                 return None, "LOST"
+            near = (self._cand is not None and
+                    np.hypot(meas[0] - self._cand[0], meas[1] - self._cand[1])
+                    <= self.gate_px / 2)
+            self._cand_count = self._cand_count + 1 if near else 1
+            self._cand = meas
+            if self._cand_count < self.confirm_frames:
+                return None, "ACQUIRING"            # not sure yet: don't move
             self._init(meas)
             return self.position(), "TRACKING"
 

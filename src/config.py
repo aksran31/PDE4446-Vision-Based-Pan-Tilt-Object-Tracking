@@ -31,19 +31,21 @@ MAX_PENDING_ACKS = 4          # stop sending if this many "OK" are outstanding
 
 # Direction calibration: set to -1.0 if the rig moves the wrong way.
 # (Find out with tools/calibrate_rig.py, or use --invert-pan / --invert-tilt)
-PAN_SIGN = 1.0
-TILT_SIGN = 1.0
+PAN_SIGN = -1.0
+TILT_SIGN = -1.0
 
 # ---------- Control ----------
-KP = 1.5            # command units/second per unit of normalised error
-KI = 0.0
-KD = 0.10
+KP = 0.8
+MAX_SLEW_PER_S = 1.0
+LATENCY_S = 0.0     # raise again once tracking is stable
+KD = 0.0
 DEADBAND = 0.03     # normalised error (0.03 ~ 10 px on a 640 px wide frame)
-LATENCY_S = 0.08    # how far ahead the Kalman filter predicts
 
 # ---------- Kalman filter ----------
 KF_ACCEL_SIGMA = 600.0   # px/s^2, how hard the object can accelerate
 KF_MEAS_SIGMA = 3.0      # px, detection noise
 KF_MAX_MISSES = 10       # frames we coast on the prediction before LOST
 KF_GATE_PX = 200.0       # reject detections further than this from prediction
-KF_MAX_REJECTS = 5       # ...unless this many in a row (then re-initialise)
+KF_MAX_REJECTS = 10      # ...unless this many in a row (then re-initialise)
+                         # (was 5: a steady false blob stole the track in 0.17 s)
+KF_CONFIRM_FRAMES = 3    # detections in a row needed before a new track starts

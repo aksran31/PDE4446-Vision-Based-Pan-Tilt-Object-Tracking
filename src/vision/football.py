@@ -4,13 +4,27 @@ by bright white ball pixels, estimates a circular outline around the cluster,
 and uses ORB features from models/football_ref.png to support matching.
 """
 
+from pathlib import Path
+
 import cv2
 import numpy as np
 
 from src import config
-from src.vision.base import BaseDetector, Detection
 from src.vision.base import BaseDetector, contour_to_detection
+
 REF_PATH = config.ROOT / "models" / "football_ref.png"
+
+# The ball surface around a black panel is WHITE (low saturation). Without
+# this check, the black logo printed on the orange ping-pong ball (bright
+# orange all around it) was accepted as a football panel - the main reason
+# the tracker kept saying "football" while you were showing it the orange ball.
+RING_SAT_MAX = 80
+# Reference-feature matches only count if they are near the patch cluster
+# (before, matches anywhere in the whole frame let a single dark blob pass).
+MATCH_RADIUS_PX = 120.0
+# Black panels of a ball held close to the camera are bigger than the old
+# 3200 px^2 cap, so the football was missed when it was near.
+MAX_PATCH_AREA = 9000.0
 
 
 class FootballDetector(BaseDetector):
@@ -18,7 +32,7 @@ class FootballDetector(BaseDetector):
     DEFAULTS = {
         "Dark T1": (95, 255),
         "Dark T2": (120, 255),
-        "Ring Bright Min": (145, 255),
+        "Ring Bright Min": (115, 255),   # was 145: too strict indoors
         "Contrast Min": (45, 200),
         "Min Patches": (2, 10),
         "Min Ref Match": (8, 50),
@@ -32,7 +46,6 @@ class FootballDetector(BaseDetector):
         self._load_reference(ref_path)
 
     def _load_reference(self, ref_path):
-        path = config.ROOT / ref_path if not isinstance(ref_path, type(REF_PATH)) and str(ref_path).startswith("models/") else config.ROOT / Path(ref_path).name if isinstance(ref_path, str) and not Path(ref_path).is_absolute() else REF_PATH
         # Prefer explicit REF_PATH first, then fallback to relative path if passed
         candidates = [REF_PATH]
         try:
@@ -54,7 +67,7 @@ class FootballDetector(BaseDetector):
                         print(f"[football] feature check enabled ({len(des)} reference features)")
                         return
 
-    def _has_bright_ball_surround(self, gray, contour, ring_bright_min, contrast_min):
+    def _has_bright_ball_surround(self, gray, sat, contour, ring_bright_min, contrast_min):
         """Checks if pixels immediately surrounding the dark patch are bright white ball pixels."""
         h_img, w_img = gray.shape[:2]
         x, y, w, h = cv2.boundingRect(contour)
@@ -82,6 +95,10 @@ class FootballDetector(BaseDetector):
         if inner_vals.size == 0 or ring_vals.size == 0:
             return False, 0.0
 
+        ring_sat = float(np.mean(sat[y0:y1, x0:x1][ring_mask > 0]))
+        if ring_sat > RING_SAT_MAX:          # coloured surround: not a white ball
+            return False, 0.0
+
         inner_mean = float(np.mean(inner_vals))
         ring_mean = float(np.mean(ring_vals))
         bright_ratio = float(np.mean(ring_vals >= ring_bright_min))
@@ -89,12 +106,12 @@ class FootballDetector(BaseDetector):
 
         is_ball_patch = (
             (contrast >= contrast_min)
-            and (ring_mean >= 135.0)
+            and (ring_mean >= ring_bright_min - 10.0)   # was a fixed 135
             and (bright_ratio >= 0.35)
         )
         return is_ball_patch, contrast
 
-    def _find_ball_patches(self, blurred, t1, t2, ring_bright_min, contrast_min):
+    def _find_ball_patches(self, blurred, sat, t1, t2, ring_bright_min, contrast_min):
         """Finds dark hexagon/pentagon patches surrounded by bright white ball pixels."""
         _, m1 = cv2.threshold(blurred, t1, 255, cv2.THRESH_BINARY_INV)
         _, m2 = cv2.threshold(blurred, t2, 255, cv2.THRESH_BINARY_INV)
@@ -112,7 +129,7 @@ class FootballDetector(BaseDetector):
 
         for c in cnts:
             area = cv2.contourArea(c)
-            if not (70.0 <= area <= 3200.0):
+            if not (70.0 <= area <= MAX_PATCH_AREA):
                 continue
 
             hull = cv2.convexHull(c)
@@ -124,6 +141,9 @@ class FootballDetector(BaseDetector):
             x, y, w, h = cv2.boundingRect(c)
             if w == 0 or h == 0:
                 continue
+            img_h, img_w = blurred.shape[:2]
+            if x <= 1 or y <= 1 or x + w >= img_w - 1 or y + h >= img_h - 1:
+                continue                      # cut by the frame edge (dark corners etc.)
             aspect = max(w, h) / float(min(w, h))
             if aspect > 2.8:
                 continue
@@ -135,7 +155,7 @@ class FootballDetector(BaseDetector):
             py = moments["m01"] / moments["m00"]
 
             valid_surround, contrast = self._has_bright_ball_surround(
-                blurred, c, ring_bright_min, contrast_min
+                blurred, sat, c, ring_bright_min, contrast_min
             )
             if not valid_surround:
                 continue
@@ -198,12 +218,11 @@ class FootballDetector(BaseDetector):
 
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         blurred = cv2.GaussianBlur(gray, (5, 5), 0)
+        sat = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)[:, :, 1]
 
         patches, dark_mask = self._find_ball_patches(
-            blurred, t1, t2, ring_bright_min, contrast_min
+            blurred, sat, t1, t2, ring_bright_min, contrast_min
         )
-        kps, des = self.orb.detectAndCompute(blurred, None)
-
         mask_vis = cv2.cvtColor(dark_mask, cv2.COLOR_GRAY2BGR)
         for patch in patches:
             cv2.drawContours(mask_vis, [patch["contour"]], -1, (0, 255, 0), 2)
@@ -212,12 +231,14 @@ class FootballDetector(BaseDetector):
         if not patches:
             return None
 
-        matched_count = 0
+        kps, des = self.orb.detectAndCompute(blurred, None)   # only when needed
+        matched_pts = []                    # positions of good reference matches
         if self.ref_descriptors is not None and des is not None and len(des) >= 2:
             raw_matches = self.bf.knnMatch(self.ref_descriptors, des, k=2)
             for pair in raw_matches:
                 if len(pair) == 2 and pair[0].distance < 0.75 * pair[1].distance:
-                    matched_count += 1
+                    matched_pts.append(kps[pair[0].trainIdx].pt)
+        matched_pts = np.array(matched_pts, dtype=np.float32).reshape(-1, 2)
 
         kp_pts = (
             np.array([kp.pt for kp in kps], dtype=np.float32)
@@ -240,8 +261,11 @@ class FootballDetector(BaseDetector):
                 else 0
             )
 
-            # Require enough surrounded dark patches, or at least 1 patch backed by ref features
-            if len(group) < min_patches and matched_count < min_ref_match:
+            # Require enough surrounded dark patches, or at least 1 patch backed
+            # by reference features found NEAR it (not anywhere in the frame)
+            matched_near = int(np.sum(np.hypot(matched_pts[:, 0] - ax,
+                                               matched_pts[:, 1] - ay) <= MATCH_RADIUS_PX))
+            if len(group) < min_patches and matched_near < min_ref_match:
                 continue
 
             total_area = sum(pt["area"] for pt in group)
