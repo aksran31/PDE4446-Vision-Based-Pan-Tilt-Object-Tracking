@@ -53,7 +53,8 @@ def test_kalman_rejects_false_detection():
 
 
 def test_servo_deadband_clamp_and_hold():
-    servo = PanTiltServo(kp=1.0, ki=0.0, kd=0.0, deadband=0.05)
+    # signs fixed to +1 so this test does not depend on the rig calibration in config.py
+    servo = PanTiltServo(kp=1.0, ki=0.0, kd=0.0, deadband=0.05, sign_pan=1.0, sign_tilt=1.0)
     assert servo.update(0.01, 0.0, 0.03) == (0.0, 0.0)       # inside dead-band
     for _ in range(1000):
         servo.update(1.0, -1.0, 0.03)
@@ -68,3 +69,16 @@ def test_rig_limits_and_rate():
     assert abs(pan) <= rig.max_slew * 0.2 + 1e-9               # slew-limited
     rig.command(1.0, 1.0)                                      # too soon: not sent
     assert rig.sent == 1
+
+
+def test_calibrated_signs_push_camera_toward_object():
+    """Object right of / below centre must move the command so the camera follows.
+
+    Rig calibration: +pan turns the camera LEFT and +tilt looks UP, so with the
+    calibrated signs (-1, -1) an object right/below centre gives NEGATIVE pan/tilt.
+    """
+    from src import config
+    servo = PanTiltServo(kp=1.0, ki=0.0, kd=0.0, deadband=0.0,
+                         sign_pan=config.PAN_SIGN, sign_tilt=config.TILT_SIGN)
+    pan, tilt = servo.update(0.5, 0.5, 0.05)     # object right and below centre
+    assert pan < 0 and tilt < 0

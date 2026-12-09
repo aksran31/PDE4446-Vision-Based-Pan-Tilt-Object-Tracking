@@ -155,7 +155,7 @@ def draw_overlay(frame, det, raw, est, target, info):
     put(frame, f"FPS {info['fps']:.1f}   loop {info['loop_ms']:.1f} ms", 58)
     put(frame, f"Error px: {info['err']}", 78)
     put(frame, f"CMD pan {info['pan']:+.3f}  tilt {info['tilt']:+.3f}", 98, (0, 255, 255))
-    put(frame, f"Kalman {s'ON' if info['kalman'] else 'OFF'}   "
+    put(frame, f"Kalman {'ON' if info['kalman'] else 'OFF'}   "
                f"motion {'ON' if info['motion'] else 'PAUSED'}", 118)
     put(frame, f"Light fix: {'ON' if get_light_normalise() else 'OFF'}   "
                f"Masks: {'ON' if info['masks'] else 'OFF'}", 158)
@@ -278,8 +278,8 @@ def main(extra_setup=None):
             err_px = "-"
             trim_x, trim_y = controls.trim()
             aim = (int(w / 2 + trim_x), int(h / 2 + trim_y))
-            tracking = target is not None and motion_on and state != "COASTING"
-            if target is not None and motion_on:
+            tracking = target is not None and motion_on and state == "TRACKING"
+            if tracking:                  # drive ONLY on a real detection, never while coasting
                 tx = min(max(target[0], 0), w - 1)
                 ty = min(max(target[1], 0), h - 1)
                 ex_n = (tx - aim[0]) / (w / 2)
@@ -295,6 +295,11 @@ def main(extra_setup=None):
             if tracking:
                 watch.update(ex_n, ey_n, sent_pan, sent_tilt,
                              rig.limit_pan, rig.limit_tilt, dt)
+                if watch.suspicious() and motion_on:   # camera is running away: stop it
+                    motion_on = False
+                    servo.hold()
+                    message = "Direction looks WRONG - motion PAUSED (SPACE to resume)"
+                    message_until = time.monotonic() + 5.0
             else:
                 watch.pause()
             loop_ms = (time.perf_counter() - t_read) * 1000.0

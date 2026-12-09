@@ -24,22 +24,24 @@ SERIAL_BAUD = 115200
 SERIAL_BOOT_DELAY_S = 2.0     # Arduino resets when the port opens
 PAN_LIMIT = 0.9               # software limit (firmware range is +-1.0)
 TILT_LIMIT = 0.9
-MAX_SLEW_PER_S = 2.0          # max change of pan/tilt per second (units/s)
+MAX_SLEW_PER_S = 1.0          # max change of pan/tilt per second (units/s)
 SEND_RATE_HZ = 40.0           # max commands per second
 KEEPALIVE_S = 0.5             # resend the same command at least this often
 MAX_PENDING_ACKS = 4          # stop sending if this many "OK" are outstanding
 
-# Direction calibration: set to -1.0 if the rig moves the wrong way.
-# (Find out with tools/calibrate_rig.py, or use --invert-pan / --invert-tilt)
+# Direction calibration (measured with tools/serial_test.py on the real rig,
+# camera POV): positive pan turned the camera LEFT and positive tilt looked UP,
+# the opposite of what tracking needs, so both axes are flipped here.
+# Set the signs ONLY here (don't also use the x/y keys or --invert-* flags).
 PAN_SIGN = -1.0
 TILT_SIGN = -1.0
 
 # ---------- Control ----------
-KP = 0.8
-MAX_SLEW_PER_S = 1.0
-LATENCY_S = 0.0     # raise again once tracking is stable
+KP = 0.8            # command units/second per unit of normalised error (gentle: safe first live test)
+KI = 0.0
 KD = 0.0
 DEADBAND = 0.03     # normalised error (0.03 ~ 10 px on a 640 px wide frame)
+LATENCY_S = 0.0     # how far ahead the Kalman filter predicts; raise once stable
 
 # ---------- Kalman filter ----------
 KF_ACCEL_SIGMA = 600.0   # px/s^2, how hard the object can accelerate
