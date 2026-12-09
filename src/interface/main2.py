@@ -30,6 +30,9 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(line_buffering=True)
+
 from src import config                                                 # noqa: E402
 from src.evaluation.evaluation import (MetricsLogger, format_summary,   # noqa: E402
                                        load_csv, summarise)
@@ -59,10 +62,12 @@ def apply_tuned_overrides(detectors):
         })
     if "football" in detectors:
         detectors["football"].params.update({
-            "Min Area": 300,
-            "Min Circ %": 35,
-            "Min Dark %": 6,
-            "Min White %": 6,
+            "Dark T1": 95,
+            "Dark T2": 120,
+            "Ring Bright Min": 145,
+            "Contrast Min": 45,
+            "Min Patches": 2,
+            "Min Ref Match": 8,
         })
     if "tennis_ball" in detectors:
         detectors["tennis_ball"].params.update({
@@ -102,14 +107,17 @@ def open_source(text, lock_exposure=False):
     if is_file:
         cap = cv2.VideoCapture(text)
     elif sys.platform == "win32":
-        cap = cv2.VideoCapture(int(text), cv2.CAP_DSHOW)   # faster/more reliable on Windows
+        cap = cv2.VideoCapture(int(text), cv2.CAP_DSHOW)
+        if not cap.isOpened():
+            cap.release()
+            cap = cv2.VideoCapture(int(text), cv2.CAP_ANY)
     else:
         cap = cv2.VideoCapture(int(text))
     if not is_file:
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         if lock_exposure:
-            cap.set(cv2.CAP_PROP_AUTO_WB, 0)               # fixed white balance
-            cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25)      # 0.25 = manual (DirectShow)
+            cap.set(cv2.CAP_PROP_AUTO_WB, 0)
+            cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25)
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, config.FRAME_WIDTH)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, config.FRAME_HEIGHT)
     fps = cap.get(cv2.CAP_PROP_FPS)
@@ -124,12 +132,12 @@ def make_rig(args):
         return MockRig()
     port = args.port or find_arduino_port()
     if port is None:
-        print("No Arduino found. Plug it in, or give --port COMx (see --list-ports).")
+        print("No Arduino found. Plug it in, or give --port COMx (see --list-ports).", flush=True)
         return None
     try:
         return SerialRig(port)
-    except Exception as exc:                      # serial.SerialException etc.
-        print(f"Could not open {port}: {exc}")
+    except Exception as exc:
+        print(f"Could not open {port}: {exc}", flush=True)
         return None
 
 
@@ -178,7 +186,7 @@ def draw_overlay(frame, det, raw, est, target, info):
     h, w = frame.shape[:2]
     centre = (w // 2, h // 2)
     cv2.drawMarker(frame, centre, (255, 255, 255), cv2.MARKER_CROSS, 40, 1)
-    cv2.circle(frame, centre, 40, (255, 255, 255), 1)        # "centred enough" zone
+    cv2.circle(frame, centre, 40, (255, 255, 255), 1)
 
     if det is not None:
         cv2.drawContours(frame, [det.contour], -1, (0, 255, 0), 2)
@@ -186,9 +194,9 @@ def draw_overlay(frame, det, raw, est, target, info):
         cv2.putText(frame, f"{det.label} {det.score:.2f}", (x, max(y - 8, 15)),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 0), 2)
     if raw is not None:
-        cv2.circle(frame, raw, 5, (0, 0, 255), -1)              # raw centre (red)
+        cv2.circle(frame, raw, 5, (0, 0, 255), -1)
     if est is not None:
-        cv2.circle(frame, (int(est[0]), int(est[1])), 9, (255, 100, 0), 2)  # Kalman (blue)
+        cv2.circle(frame, (int(est[0]), int(est[1])), 9, (255, 100, 0), 2)
     if target is not None:
         cv2.line(frame, centre, (int(target[0]), int(target[1])), (0, 255, 255), 1)
 
@@ -214,12 +222,14 @@ def main():
             print(p.device, "-", p.description)
         return 0
 
+    print(f"Opening source '{args.source}'...", flush=True)
     cap, is_file, src_fps = open_source(args.source, args.lock_exposure)
     set_light_normalise(args.light_fix)
     if not cap.isOpened():
-        print(f"Cannot open source: {args.source}")
+        print(f"Cannot open source: {args.source}", flush=True)
         return 1
 
+    print(f"Initializing rig ({args.rig})...", flush=True)
     rig = make_rig(args)
     if rig is None:
         cap.release()
@@ -251,7 +261,7 @@ def main():
     fps_ema = 0.0
     t_start = time.perf_counter()
     t_prev = t_start
-    print(f"Running main_2. Logging to {log_path}")
+    print(f"Running main_2. Logging to {log_path}", flush=True)
 
     try:
         while True:
@@ -264,7 +274,6 @@ def main():
             t_read = time.perf_counter()
             h, w = frame.shape[:2]
 
-            # time step: real clock for a camera, video frame period for a file
             dt = (1.0 / src_fps) if is_file else max(0.005, min(0.2, t_read - t_prev))
             t_prev = t_read
             inst_fps = 1.0 / dt
@@ -274,9 +283,8 @@ def main():
                 latency = read_controls(servo, kf, rig)
                 tuner.update()
 
-            # 1) identify + locate
             label, det = classifier.process(frame)
-            if label != prev_label:                   # new object: restart the filters
+            if label != prev_label:
                 kf.reset()
                 servo.hold()
                 prev_label = label
@@ -294,7 +302,6 @@ def main():
                 }
                 mask_win.show(detectors, per_obj)
 
-            # 2) filter
             if use_kalman:
                 est, state = kf.step(raw, dt)
                 target = kf.predict_ahead(latency) if est is not None else None
@@ -303,7 +310,6 @@ def main():
                 target = raw
                 state = "TRACKING" if raw is not None else "LOST"
 
-            # 3) control (hold still when there is no target)
             err_px = "-"
             if target is not None and motion_on:
                 tx = min(max(target[0], 0), w - 1)
@@ -312,11 +318,9 @@ def main():
             else:
                 pan, tilt = servo.hold()
 
-            # 4) send safely to the rig
             sent_pan, sent_tilt = rig.command(pan, tilt)
             loop_ms = (time.perf_counter() - t_read) * 1000.0
 
-            # 5) log + display
             ex = (raw[0] - w / 2) if raw else None
             ey = (raw[1] - h / 2) if raw else None
             if raw:
@@ -344,7 +348,7 @@ def main():
             if gui:
                 cv2.imshow(WIN_MAIN, frame)
                 wait = 1
-                if is_file:                           # play a video at its own speed
+                if is_file:
                     wait = max(1, int((1.0 / src_fps - (time.perf_counter() - t_read)) * 1000))
                 key = cv2.waitKey(wait) & 0xFF
                 if key in (ord("q"), 27):
@@ -376,9 +380,9 @@ def main():
                 elif key == ord("s") and label:
                     detectors[label].save_params()
     except KeyboardInterrupt:
-        print("Interrupted.")
+        print("Interrupted.", flush=True)
     finally:
-        print("Shutting down: recentring rig...")
+        print("Shutting down: recentring rig...", flush=True)
         rig.close()
         cap.release()
         if writer:
@@ -387,11 +391,10 @@ def main():
         if gui:
             mask_win.close()
             cv2.destroyAllWindows()
-
     rows = load_csv(log_path)
     if rows:
-        print(format_summary(summarise(rows)))
-        print(f"Log saved: {log_path}")
+        print(format_summary(summarise(rows)), flush=True)
+        print(f"Log saved: {log_path}", flush=True)
     return 0
 
 
