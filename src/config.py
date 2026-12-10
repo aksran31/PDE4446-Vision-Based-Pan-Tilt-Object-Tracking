@@ -43,10 +43,18 @@ KD = 0.0
 DEADBAND = 0.03     # normalised error (0.03 ~ 10 px on a 640 px wide frame)
 LATENCY_S = 0.0     # how far ahead the Kalman filter predicts; raise once stable
 
-# ---------- Lost-target behaviour ----------
-# If the object has not been seen for RECENTRE_AFTER_S seconds, ease the camera
-# back to the centre (0, 0) at RECENTRE_SPEED command-units per second, so the
-# rig is looking straight ahead and ready to find the object again.
+# ---------- Lost-target behaviour (see src/tracking/lost_target.py) ----------
+# 1) Predictive search: if the object vanished while heading off-screen (e.g.
+#    pulled sideways faster than the camera can follow), keep sweeping that way
+#    for SEARCH_TIME_S seconds to try to catch it.
+# 2) Re-centre: if it is still not found, RECENTRE_AFTER_S seconds later (counted
+#    after the search ends) ease back to (0, 0) at RECENTRE_SPEED units/second.
+AUTO_SEARCH = True
+SEARCH_TRIGGER = 0.45       # object must be heading beyond this (0..1 of half-frame) to search
+SEARCH_LEAD_S = 0.3         # look this far ahead along its last velocity (seconds)
+SEARCH_ERR = 0.6            # pretend the object is this far off-centre: sets search speed (~Kp*err)
+SEARCH_DELAY_S = 0.1        # ignore dropouts shorter than this before sweeping
+SEARCH_TIME_S = 1.5         # sweep for at most this long
 AUTO_RECENTRE = True
 RECENTRE_AFTER_S = 2.0      # wait this long after losing the object (ignores brief dropouts)
 RECENTRE_SPEED = 0.4        # units/second, gentle (the rig's own slew limit is higher)

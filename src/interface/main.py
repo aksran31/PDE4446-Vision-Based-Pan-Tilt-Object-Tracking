@@ -18,7 +18,7 @@ Keys: 0 auto-identify | 1 tennis ball | 2 football | 3 bow
       x flip pan direction | y flip tilt direction | + / - speed
       k Kalman on/off | space motion on/off | c recentre | t tune window
       r reset detector to defaults | a advanced control window
-      h auto-centre when lost on/off | m mask window on/off | l lighting fix on/off | s save settings | q or Esc quit
+      f predictive search on/off | h auto-centre when lost on/off | m mask window on/off | l lighting fix on/off | s save settings | q or Esc quit
 
 Tip: if the camera runs AWAY from the object (to the end stop), that axis is
 reversed - press x (pan) or y (tilt), then s to remember it. A red warning
@@ -47,6 +47,7 @@ from src.interface.mask_panel import MaskWindow                        # noqa: E
 from src.interface.tuner import Tuner                                  # noqa: E402
 from src.tracking.kalman_tracker import KalmanTracker                  # noqa: E402
 from src.tracking.object_classifier import ObjectClassifier            # noqa: E402
+from src.tracking.lost_target import LostTargetBehavior   # noqa: E402
 from src.tracking.pid_controller import DirectionWatch, PanTiltServo   # noqa: E402
 from src.vision import build_detectors                                 # noqa: E402
 from src.vision.base import get_light_normalise, set_light_normalise   # noqa: E402
@@ -65,6 +66,8 @@ def parse_args():
     ap.add_argument("--list-ports", action="store_true", help="list serial ports and exit")
     ap.add_argument("--no-kalman", action="store_true", help="start with Kalman off")
     ap.add_argument("--no-masks", action="store_true", help="start with mask window off")
+    ap.add_argument("--no-search", action="store_true",
+                    help="do not sweep in the object's last direction when it is lost")
     ap.add_argument("--no-recentre", action="store_true",
                     help="do not return to centre when the object is lost")
     ap.add_argument("--invert-pan", action="store_true")
@@ -161,13 +164,16 @@ def draw_overlay(frame, det, raw, est, target, info):
                f"motion {'ON' if info['motion'] else 'PAUSED'}", 118)
     put(frame, f"Light fix: {'ON' if get_light_normalise() else 'OFF'}   "
                f"Masks: {'ON' if info['masks'] else 'OFF'}   "
+               f"Search: {'ON' if info.get('search_on') else 'OFF'}   "
                f"Auto-centre: {'ON' if info.get('recentre_on') else 'OFF'}", 158)
     put(frame, f"Rig: {info['rig']}", 138,
         (0, 0, 255) if "ERROR" in info["rig"] else (255, 255, 255))
     put(frame, info["controls"], 178, (255, 255, 0))
     if info.get("message"):
         put(frame, info["message"], 198, (0, 255, 255))
-    if info.get("recentring"):
+    if info.get("lost_phase") == "search":
+        put(frame, f"Target lost - searching {info.get('search_text', '')}", 218, (0, 165, 255))
+    elif info.get("lost_phase") == "recentre":
         put(frame, "Target lost - returning to centre", 218, (0, 165, 255))
     for i, axis in enumerate(info.get("wrong_way", [])):
         key = "X" if axis == "pan" else "Y"
@@ -220,8 +226,8 @@ def main(extra_setup=None):
     latency = config.LATENCY_S
     message, message_until = "", 0.0
     motion_on = True
-    auto_recentre = config.AUTO_RECENTRE and not args.no_recentre
-    lost_time = 0.0           # seconds since the object was last really tracked
+    lost = LostTargetBehavior(search=config.AUTO_SEARCH and not args.no_search,
+                              recentre=config.AUTO_RECENTRE and not args.no_recentre)
     prev_label = None
     fps_ema = 0.0
     t_start = time.perf_counter()
@@ -256,6 +262,7 @@ def main(extra_setup=None):
                 kf.reset()
                 servo.hold()
                 watch.reset()
+                lost.reset()
                 prev_label = label
                 if tuner.is_open:
                     if label:
@@ -286,20 +293,21 @@ def main(extra_setup=None):
             trim_x, trim_y = controls.trim()
             aim = (int(w / 2 + trim_x), int(h / 2 + trim_y))
             tracking = target is not None and motion_on and state == "TRACKING"
-            lost_time = 0.0 if state == "TRACKING" else lost_time + dt
-            recentring = False
+            lost_phase = None
             if tracking:                  # drive ONLY on a real detection, never while coasting
                 tx = min(max(target[0], 0), w - 1)
                 ty = min(max(target[1], 0), h - 1)
                 ex_n = (tx - aim[0]) / (w / 2)
                 ey_n = (ty - aim[1]) / (h / 2)
                 pan, tilt = servo.update(ex_n, ey_n, dt)
-            elif auto_recentre and motion_on and lost_time >= config.RECENTRE_AFTER_S:
-                # object gone for a while: drift back to the centre position
-                pan, tilt = servo.step_to_centre(dt, config.RECENTRE_SPEED)
-                recentring = (pan, tilt) != (0.0, 0.0)
+                lost.seen(ex_n, ey_n, dt)          # remember where it is heading
             else:
-                pan, tilt = servo.hold()
+                lost.missing(dt, visible=(state == "TRACKING"))
+                if motion_on:
+                    # lost: sweep the way it was heading, then drift back to centre
+                    pan, tilt, lost_phase = lost.command(servo, dt)
+                else:
+                    pan, tilt = servo.hold()
 
             # 4) send safely to the rig, then sync the controller to what was
             #    really sent (anti-wind-up: no overshoot after slew limiting)
@@ -335,7 +343,8 @@ def main(extra_setup=None):
                             kalman=use_kalman, motion=motion_on, masks=mask_win.enabled,
                             rig=rig.status_text(), controls=controls.summary(),
                             aim=aim, wrong_way=watch.suspicious(),
-                            recentre_on=auto_recentre, recentring=recentring,
+                            recentre_on=lost.recentre_on, search_on=lost.search_on,
+                            lost_phase=lost_phase, search_text=lost.search_text(),
                             message=message if time.monotonic() < message_until else "")
                 draw_overlay(frame, det, raw, est, target, info)
             if args.record:
@@ -373,12 +382,17 @@ def main(extra_setup=None):
                 elif key == ord(" "):
                     motion_on = not motion_on
                 elif key == ord("h"):
-                    auto_recentre = not auto_recentre
-                    message = f"Auto-centre when lost: {'ON' if auto_recentre else 'OFF'}"
+                    lost.recentre_on = not lost.recentre_on
+                    message = f"Auto-centre when lost: {'ON' if lost.recentre_on else 'OFF'}"
+                    message_until = time.monotonic() + 2.0
+                elif key == ord("f"):
+                    lost.search_on = not lost.search_on
+                    message = f"Predictive search when lost: {'ON' if lost.search_on else 'OFF'}"
                     message_until = time.monotonic() + 2.0
                 elif key == ord("c"):
                     servo.recentre()
                     watch.reset()
+                    lost.reset()
                 elif key == ord("t"):
                     if tuner.is_open:
                         tuner.close()

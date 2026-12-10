@@ -1,6 +1,6 @@
 """
 controls.py - the SIMPLE control panel (replaces the raw PID sliders).
-
+ 
 Main "Controls" window, everything a user normally needs:
   Speed %        how hard the camera chases the object (this is the gain, Kp)
   Max Speed %    top turning speed of the servos (slew limit)
@@ -9,28 +9,28 @@ Main "Controls" window, everything a user normally needs:
   Invert Tilt    0/1 - flip if the camera tilts the WRONG way up/down
   Pan Trim px    move the aim point left/right (camera not mounted dead-centre)
   Tilt Trim px   move the aim point up/down
-
+ 
 "Advanced" window (key a) for the rest: Ki, Kd, latency, Kalman settings.
-
+ 
 Keys handled here: x invert pan | y invert tilt | + / - speed | a advanced
 Settings are saved to config/controls.json with s and loaded at start-up.
 """
-
+ 
 import json
-
+ 
 import cv2
 import numpy as np
-
+ 
 from src import config
-
+ 
 WIN_CTRL = "Controls"
 WIN_ADV = "Advanced"
 FILE = config.CONFIG_DIR / "controls.json"
-
+ 
 KP_AT_100 = 3.0          # Speed 100 % -> Kp 3.0  (default 50 % -> 1.5 = config.KP)
 SLEW_AT_100 = 4.0        # Max Speed 100 % -> 4.0 units/s (default 50 % -> 2.0)
 TRIM_RANGE = 150         # px
-
+ 
 SIMPLE = {   # name: (default, min, max)
     "Speed %": (int(round(config.KP / KP_AT_100 * 100)), 0, 100),
     "Max Speed %": (int(round(config.MAX_SLEW_PER_S / SLEW_AT_100 * 100)), 5, 100),
@@ -47,12 +47,12 @@ ADVANCED = {
     "KF Accel": (int(config.KF_ACCEL_SIGMA), 1, 3000),
     "KF Meas x10": (int(config.KF_MEAS_SIGMA * 10), 5, 200),
 }
-
-
+ 
+ 
 def _noop(_):
     pass
-
-
+ 
+ 
 class Controls:
     def __init__(self, gui=True, invert_pan=False, invert_tilt=False):
         self.gui = gui
@@ -65,7 +65,7 @@ class Controls:
         self.adv_open = False
         if gui:
             self._create_main()
-
+ 
     # ---------- windows ----------
     def _create_main(self):
         cv2.namedWindow(WIN_CTRL)
@@ -75,19 +75,19 @@ class Controls:
                                   "x flip pan   y flip tilt   + / - speed",
                                   "space motion on/off   c recentre   k Kalman",
                                   "t tune detector  r reset detector  m masks",
-                                  "l light fix  a advanced  h auto-centre  s save",
+                                  "l light fix  a advanced  s save  f search  h centre",
                                   "q / Esc quit"]):
             cv2.putText(panel, line, (10, 24 + 27 * i), cv2.FONT_HERSHEY_SIMPLEX,
                         0.52, (200, 200, 200), 1)
         cv2.imshow(WIN_CTRL, panel)
-
+ 
     def _bars(self, win, spec):
         for name, (_, lo, hi) in spec.items():
             cv2.createTrackbar(name, win, 0, hi, _noop)
             if lo < 0:
                 cv2.setTrackbarMin(name, win, lo)
             cv2.setTrackbarPos(name, win, int(self.values[name]))
-
+ 
     def toggle_advanced(self):
         if not self.gui:
             return
@@ -103,7 +103,7 @@ class Controls:
             self._bars(WIN_ADV, ADVANCED)
             cv2.imshow(WIN_ADV, np.zeros((1, 420, 3), np.uint8))
             self.adv_open = True
-
+ 
     def read(self):
         """Pull the current trackbar positions into self.values."""
         if not self.gui:
@@ -117,13 +117,13 @@ class Controls:
             else:
                 for name in ADVANCED:
                     self.values[name] = cv2.getTrackbarPos(name, WIN_ADV)
-
+ 
     def _set(self, name, value):
         lo, hi = {**SIMPLE, **ADVANCED}[name][1:]
         self.values[name] = int(max(lo, min(hi, value)))
         if self.gui and name in SIMPLE:
             cv2.setTrackbarPos(name, WIN_CTRL, self.values[name])
-
+ 
     # ---------- keys ----------
     def handle_key(self, key):
         """Returns a short message if the key was one of ours, else None."""
@@ -143,7 +143,7 @@ class Controls:
             self.toggle_advanced()
             return "Advanced window " + ("open" if self.adv_open else "closed")
         return None
-
+ 
     # ---------- apply ----------
     def apply(self, servo, kf, rig, frame_w):
         """Push the settings into the controller, filter and rig. Returns latency (s)."""
@@ -157,16 +157,16 @@ class Controls:
         kf.accel_sigma = float(max(1, v["KF Accel"]))
         kf.meas_sigma = max(0.5, v["KF Meas x10"] / 10.0)
         return v["Latency ms"] / 1000.0
-
+ 
     def trim(self):
         return self.values["Pan Trim px"], self.values["Tilt Trim px"]
-
+ 
     def summary(self):
         v = self.values
         return (f"Speed {v['Speed %']}%  inv pan {'ON' if v['Invert Pan'] else 'off'}"
                 f"  inv tilt {'ON' if v['Invert Tilt'] else 'off'}"
                 f"  trim ({v['Pan Trim px']:+d},{v['Tilt Trim px']:+d})")
-
+ 
     # ---------- save / load ----------
     def load(self):
         try:
@@ -176,15 +176,16 @@ class Controls:
         for k in self.values:
             if k in data:
                 self.values[k] = int(data[k])
-
+ 
     def save(self):
         config.CONFIG_DIR.mkdir(exist_ok=True)
         FILE.write_text(json.dumps(self.values, indent=2))
         print(f"Saved {FILE}")
-
+ 
     def close(self):
         if self.adv_open:
             try:
                 cv2.destroyWindow(WIN_ADV)
             except cv2.error:
                 pass
+ 

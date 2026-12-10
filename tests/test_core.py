@@ -95,3 +95,62 @@ def test_step_to_centre_returns_home_without_overshoot():
         assert pan * last[0] >= 0 and tilt * last[1] >= 0               # never crosses 0
         last = (pan, tilt)
     assert (servo.pan, servo.tilt) == (0.0, 0.0)
+
+
+# ---------- lost-target behaviour (search, then return to centre) ----------
+def _simulate_lost(ball_x_at, visible_at, seconds=8.0, dt=0.04, gain=2.8):
+    """Tiny closed-loop model: camera pan shifts the image by `gain` per command unit.
+
+    ball_x_at(t): ball position in 'frame half-widths' in the world;
+    visible_at(t, err): False when the ball is hidden. Returns lists of
+    (time, pan, phase, tracked).
+    """
+    from src.tracking.lost_target import LostTargetBehavior
+    servo = PanTiltServo(kp=0.8, ki=0.0, kd=0.0, deadband=0.0, sign_pan=1.0, sign_tilt=1.0)
+    lost = LostTargetBehavior(search=True, recentre=True)
+    out, t = [], 0.0
+    while t < seconds:
+        err = ball_x_at(t) - gain * servo.pan          # where the ball appears in the image
+        if visible_at(t, err):
+            servo.update(err, 0.0, dt)
+            lost.seen(err, 0.0, dt)
+            phase, tracked = None, True
+        else:
+            lost.missing(dt)
+            _, _, phase = lost.command(servo, dt)
+            tracked = False
+        out.append((t, servo.pan, phase, tracked))
+        t += dt
+    return out
+
+
+def test_search_continues_in_direction_ball_was_pulled_then_returns_home():
+    # ball sits still, then is pulled to the right faster than the camera follows,
+    # and is out of the frame (|err| > 1) from then on
+    ball = lambda t: 0.0 if t < 1.0 else 3.0 * (t - 1.0)
+    out = _simulate_lost(ball, lambda t, err: abs(err) <= 1.0)
+    first_lost = next(i for i, o in enumerate(out) if not o[3])
+    pan_at_loss = out[first_lost][1]
+    search = [o for o in out if o[2] == "search"]
+    assert search, "camera never started searching"
+    assert search[-1][1] > pan_at_loss + 0.05            # it kept moving RIGHT (positive) after the loss
+    assert any(o[2] == "recentre" for o in out)          # ...then gave up and went home
+    assert abs(out[-1][1]) < 1e-9                        # and ends exactly at centre
+
+
+def test_no_search_when_object_vanishes_near_centre():
+    ball = lambda t: 0.0
+    out = _simulate_lost(ball, lambda t, err: t < 1.0)   # simply disappears while centred
+    assert not any(o[2] == "search" for o in out)        # nothing to chase
+    assert abs(out[-1][1]) < 1e-9
+
+
+def test_search_stops_as_soon_as_object_is_seen_again():
+    # ball is pulled right out of frame, then rests at 2.0 (outside the view);
+    # the sweeping camera should catch up with it, find it again and NOT go home
+    ball = lambda t: 0.0 if t < 1.0 else min(2.0, 3.0 * (t - 1.0))
+    out = _simulate_lost(ball, lambda t, err: abs(err) <= 1.0, seconds=6.0)
+    assert any(o[2] == "search" for o in out)            # it did start searching
+    first_search = next(i for i, o in enumerate(out) if o[2] == "search")
+    assert any(o[3] for o in out[first_search:])         # ...and tracking resumed afterwards
+    assert not any(o[2] == "recentre" for o in out)      # so it never gave up
