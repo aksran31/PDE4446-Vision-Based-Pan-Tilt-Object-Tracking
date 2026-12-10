@@ -43,6 +43,14 @@ KD = 0.0
 DEADBAND = 0.03     # normalised error (0.03 ~ 10 px on a 640 px wide frame)
 LATENCY_S = 0.0     # how far ahead the Kalman filter predicts; raise once stable
 
+# ---------- Lost-target behaviour ----------
+# If the object has not been seen for RECENTRE_AFTER_S seconds, ease the camera
+# back to the centre (0, 0) at RECENTRE_SPEED command-units per second, so the
+# rig is looking straight ahead and ready to find the object again.
+AUTO_RECENTRE = True
+RECENTRE_AFTER_S = 2.0      # wait this long after losing the object (ignores brief dropouts)
+RECENTRE_SPEED = 0.4        # units/second, gentle (the rig's own slew limit is higher)
+
 # ---------- Kalman filter ----------
 KF_ACCEL_SIGMA = 600.0   # px/s^2, how hard the object can accelerate
 KF_MEAS_SIGMA = 3.0      # px, detection noise

@@ -80,6 +80,20 @@ class PanTiltServo:
         self.pid_y.reset()
         return self.pan, self.tilt
 
+    def step_to_centre(self, dt, speed):
+        """Move the command one small step towards (0, 0); never overshoots.
+
+        Used when the object has been lost for a while: the camera drifts back
+        to the home position at `speed` units/second instead of snapping there.
+        Returns the new (pan, tilt).
+        """
+        self.pid_x.reset()
+        self.pid_y.reset()
+        step = max(0.0, speed) * dt
+        self.pan = self.pan - math.copysign(min(abs(self.pan), step), self.pan)
+        self.tilt = self.tilt - math.copysign(min(abs(self.tilt), step), self.tilt)
+        return self.pan, self.tilt
+
     def recentre(self):
         self.pan = 0.0
         self.tilt = 0.0

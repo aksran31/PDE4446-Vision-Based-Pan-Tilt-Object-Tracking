@@ -82,3 +82,16 @@ def test_calibrated_signs_push_camera_toward_object():
                          sign_pan=config.PAN_SIGN, sign_tilt=config.TILT_SIGN)
     pan, tilt = servo.update(0.5, 0.5, 0.05)     # object right and below centre
     assert pan < 0 and tilt < 0
+
+
+def test_step_to_centre_returns_home_without_overshoot():
+    """Lost-target behaviour: the command drifts to (0, 0) and stops exactly there."""
+    servo = PanTiltServo(sign_pan=1.0, sign_tilt=1.0)
+    servo.pan, servo.tilt = 0.5, -0.3
+    last = (servo.pan, servo.tilt)
+    for _ in range(200):
+        pan, tilt = servo.step_to_centre(0.04, 0.4)
+        assert abs(pan) <= abs(last[0]) and abs(tilt) <= abs(last[1])   # always moves towards 0
+        assert pan * last[0] >= 0 and tilt * last[1] >= 0               # never crosses 0
+        last = (pan, tilt)
+    assert (servo.pan, servo.tilt) == (0.0, 0.0)

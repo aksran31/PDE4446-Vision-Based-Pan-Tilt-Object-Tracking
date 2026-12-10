@@ -75,7 +75,7 @@ class Controls:
                                   "x flip pan   y flip tilt   + / - speed",
                                   "space motion on/off   c recentre   k Kalman",
                                   "t tune detector  r reset detector  m masks",
-                                  "l light fix  a advanced  s save settings",
+                                  "l light fix  a advanced  h auto-centre  s save",
                                   "q / Esc quit"]):
             cv2.putText(panel, line, (10, 24 + 27 * i), cv2.FONT_HERSHEY_SIMPLEX,
                         0.52, (200, 200, 200), 1)
