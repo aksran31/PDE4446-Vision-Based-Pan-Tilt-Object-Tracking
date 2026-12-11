@@ -35,8 +35,6 @@ Coursework for **PDE4446 Sensing and Control**, Middlesex University Dubai.
 | Object C, non-spherical, justified | `src/vision/bow.py`, justification in §2.3 |
 | UI to tune / switch / monitor | OpenCV windows: tracker, controls, tuner, mask panel (§5) |
 | Test tools without the rig | `MockRig`, `--source <video>`, `--headless`, `tools/`, `tests/` (§6) |
-| Git history | see [§10](#10-development-history) |
-
 ---
 
 ## 2. Detection approach
