@@ -1,12 +1,30 @@
 """
-eval_dataset.py - test current detectors against dataset images.
-Supports docs/images/<split>/images (with labels in docs/images/<split>/labels)
-and flat docs/images (with labels in docs/labels).
+eval_dataset.py - measure the three detectors on the labelled image set.
+
+The images (docs/images) and their YOLO-format label files (docs/labels) are used
+ONLY to tune and evaluate the classical OpenCV detectors - no model is trained.
+
+For every image the expected object is taken from the file name
+(orange_ball_*, football_*, bow_clip_*). We then report, per object:
+
+  detected     - the matching detector returned a detection
+  correct      - ...and its centre lies INSIDE the labelled bounding box
+                 (a detection somewhere else does not count)
+  other fired  - how often a DIFFERENT detector also fired on the image
+                 (a rough false-positive / confusion measure)
+  ms/image     - mean detector run time (real-time budget check)
+
+Usage (from the project root):
+    python tools/eval_dataset.py                 # all images, main.py defaults
+    python tools/eval_dataset.py --main2         # with the main2.py bow overrides
+    python tools/eval_dataset.py --limit 100     # quick check on the first 100 images
 """
 
 import argparse
 import sys
+import time
 from pathlib import Path
+
 import cv2
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,6 +33,10 @@ if str(ROOT) not in sys.path:
 
 from src.vision import build_detectors  # noqa: E402
 
+IMAGE_DIR = ROOT / "docs" / "images"
+LABEL_DIR = ROOT / "docs" / "labels"
+
+# file-name prefix -> detector label
 PREFIX_TO_LABEL = {
     "orange_ball": "tennis_ball",
     "tennis_ball": "tennis_ball",
@@ -24,7 +46,8 @@ PREFIX_TO_LABEL = {
 }
 
 
-def infer_expected_label(filename: str) -> str | None:
+def infer_expected_label(filename):
+    """Which object is in this image? (from its file name)"""
     low = filename.lower()
     for prefix, label in PREFIX_TO_LABEL.items():
         if prefix in low:
@@ -32,61 +55,84 @@ def infer_expected_label(filename: str) -> str | None:
     return None
 
 
-def resolve_image_dir(split: str | None) -> Path | None:
-    if split:
-        split_dir = ROOT / "docs" / "images" / split / "images"
-        if split_dir.exists():
-            return split_dir
-    flat_dir = ROOT / "docs" / "images"
-    if flat_dir.exists():
-        return flat_dir
-    return None
+def load_boxes(image_path, width, height):
+    """YOLO label file -> list of (x1, y1, x2, y2) boxes in pixels."""
+    label_path = LABEL_DIR / (image_path.stem + ".txt")
+    boxes = []
+    if not label_path.exists():
+        return boxes
+    for line in label_path.read_text().splitlines():
+        parts = line.split()
+        if len(parts) < 5:
+            continue
+        _, cx, cy, bw, bh = (float(v) for v in parts[:5])
+        boxes.append(((cx - bw / 2) * width, (cy - bh / 2) * height,
+                      (cx + bw / 2) * width, (cy + bh / 2) * height))
+    return boxes
+
+
+def centre_in_any_box(centre, boxes):
+    x, y = centre
+    return any(x1 <= x <= x2 and y1 <= y <= y2 for x1, y1, x2, y2 in boxes)
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--split", default=None, help="optional subfolder under docs/images")
-    ap.add_argument("--limit", type=int, default=200, help="max images to check")
-    
+    ap = argparse.ArgumentParser(description="Evaluate the detectors on the labelled image set.")
+    ap.add_argument("--limit", type=int, default=0, help="max images to check (0 = all)")
+    ap.add_argument("--main2", action="store_true",
+                    help="apply the dataset-tuned overrides that main2.py uses")
     args = ap.parse_args()
 
-    img_dir = resolve_image_dir(args.split)
-    if img_dir is None:
-        print(f"Folder not found: {ROOT / 'docs' / 'images' / args.split / 'images'} or {ROOT / 'docs' / 'images'}")
+    if not IMAGE_DIR.is_dir():
+        print(f"Image folder not found: {IMAGE_DIR}")
         return 1
 
-    images = sorted(
-        p for p in img_dir.iterdir()
-        if p.is_file() and p.suffix.lower() in {".jpg", ".jpeg", ".png", ".bmp"}
-    )[: args.limit]
+    images = sorted(p for p in IMAGE_DIR.iterdir()
+                    if p.is_file() and p.suffix.lower() in {".jpg", ".jpeg", ".png", ".bmp"})
+    if args.limit:
+        images = images[:args.limit]
 
     detectors = build_detectors()
-    stats = {
-        k: {"expected": 0, "matched": 0, "false_pos": 0}
-        for k in ("tennis_ball", "football", "bow")
-    }
+    if args.main2:
+        from src.interface.main2 import apply_tuned_overrides
+        apply_tuned_overrides(detectors)
 
-    for img_path in images:
-        frame = cv2.imread(str(img_path))
-        if frame is None:
+    stats = {k: {"images": 0, "detected": 0, "correct": 0, "other": 0, "ms": 0.0}
+             for k in ("tennis_ball", "football", "bow")}
+
+    for path in images:
+        expected = infer_expected_label(path.name)
+        frame = cv2.imread(str(path))
+        if frame is None or expected not in stats:
             continue
-        expected = infer_expected_label(img_path.name)
-        if expected in stats:
-            stats[expected]["expected"] += 1
+        height, width = frame.shape[:2]
+        boxes = load_boxes(path, width, height)
+        stats[expected]["images"] += 1
 
-        for name, det_obj in detectors.items():
-            det = det_obj.detect(frame)
-            if det is not None:
-                if name == expected:
-                    stats[name]["matched"] += 1
-                else:
-                    stats[name]["false_pos"] += 1
+        for name, detector in detectors.items():
+            start = time.perf_counter()
+            detection = detector.detect(frame)
+            elapsed_ms = (time.perf_counter() - start) * 1000.0
+            if name == expected:
+                stats[name]["ms"] += elapsed_ms
+            if detection is None:
+                continue
+            if name == expected:
+                stats[name]["detected"] += 1
+                if centre_in_any_box(detection.center, boxes):
+                    stats[name]["correct"] += 1
+            else:
+                stats[expected]["other"] += 1
 
+    print(f"{'object':12s} {'images':>6s} {'detected':>16s} {'correct (in box)':>18s} "
+          f"{'other fired':>11s} {'ms/image':>9s}")
     for name, s in stats.items():
-        exp = s["expected"]
-        hit = s["matched"]
-        rate = (hit / exp * 100.0) if exp else 0.0
-        print(f"{name:12s} | matched: {hit:3d}/{exp:3d} ({rate:5.1f}%) | false_pos: {s['false_pos']:3d}")
+        n = s["images"]
+        if not n:
+            continue
+        print(f"{name:12s} {n:6d} {s['detected']:6d} ({100 * s['detected'] / n:5.1f}%) "
+              f"{s['correct']:8d} ({100 * s['correct'] / n:5.1f}%) "
+              f"{s['other']:11d} {s['ms'] / n:9.1f}")
     return 0
 
 

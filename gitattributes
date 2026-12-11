@@ -1,0 +1,9 @@
+# Normalise line endings so Windows/Linux checkouts do not show every file as modified
+* text=auto
+*.py text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+*.png binary
+*.jpg binary
+*.avi binary
+*.mp4 binary
