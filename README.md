@@ -11,6 +11,10 @@ Coursework for **PDE4446 Sensing and Control**, Middlesex University Dubai.
 | **B** | Small black-and-white stress-ball football | Dark panels surrounded by bright, low-saturation ball surface, clustered into a circle; ORB feature check against a reference image |
 | **C** | Purple polka-dot **bow hair clip** (not spherical) | Purple HSV mask → score by white-dot share and solidity → convex hull for a stable centre |
 
+**Links**
+- **Git repository:** https://github.com/aksran31/PDE4446-Vision-Based-Pan-Tilt-Object-Tracking
+- **Demonstration video (5 min):** https://drive.google.com/file/d/1xuvLnm0NXke4fp6BY4aJqZ4CEmB9hDqI/view?usp=sharing
+
 **Documentation map:** this README (overview, how to run, results) ·
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (design and data flow in depth) ·
 [docs/EVALUATION.md](docs/EVALUATION.md) (how every number was measured, run-by-run data) ·
