@@ -7,7 +7,7 @@ Coursework for **PDE4446 Sensing and Control**, Middlesex University Dubai.
 
 | Object | What it is | Detection approach |
 |---|---|---|
-| **A** | Tennis ball (developed on an orange ping-pong ball – see [Limitations](#9-limitations-and-known-issues)) | HSV colour mask → fill holes → convex-hull roundness, fill and solidity tests |
+| **A** | Tennis ball | HSV colour mask → fill holes → convex-hull roundness, fill and solidity tests |
 | **B** | Small black-and-white stress-ball football | Dark panels surrounded by bright, low-saturation ball surface, clustered into a circle; ORB feature check against a reference image |
 | **C** | Purple polka-dot **bow hair clip** (not spherical) | Purple HSV mask → score by white-dot share and solidity → convex hull for a stable centre |
 
@@ -350,8 +350,9 @@ recordings/  results/        replay videos · per-run CSV logs
 - **Football (Object B) recall is low (~29 %)** both offline and in live logs. It relies on dark-patch contrast,
   which degrades in dim or uneven lab light. Using fixed mode (`--mode football`), `--lock-exposure`, the lighting
   fix (`l`) and a plain background helps; it is the main area for further work.
-- **Object A was developed on an orange ping-pong ball.** The colour range (hue 5–32) was tuned on that ball.
-  A standard yellow-green tennis ball sits at a higher hue, so on the real tennis ball re-tune with `t` (raise
+- **Object A was developed on an orange ping-pong ball.** The colour range (hue 5–32) was tuned on that ball. The lighting conditions, however, may cause a change in the range
+
+  So on the ball re-tune with `t` (raise
   *High H*, adjust *Low S*) and save with `s`; the shape tests are unchanged.
 - **Centring accuracy is modest** (§7.4) and no live comparison of Kalman on vs off on the rig was logged;
   latency compensation (`LATENCY_S`) is off by default.
