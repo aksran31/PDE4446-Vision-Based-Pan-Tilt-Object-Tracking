@@ -1,0 +1,36 @@
+[all]
+  frames             5625
+  detection_rate_pct 43.98
+  duration_s         238.61
+  fps_mean           24.52
+  loop_ms_mean       32.65
+  loop_ms_p95        45.40
+  err_mean_px        72.71
+  err_median_px      64.02
+  err_rms_px         85.08
+  err_p95_px         158.76
+  within_40px_pct    25.22
+[bow]
+  frames             1354
+  detection_rate_pct 96.60
+  duration_s         57.34
+  fps_mean           24.58
+  loop_ms_mean       30.14
+  loop_ms_p95        43.09
+  err_mean_px        61.48
+  err_median_px      53.04
+  err_rms_px         72.44
+  err_p95_px         129.64
+  within_40px_pct    33.41
+[football]
+  frames             4132
+  detection_rate_pct 28.22
+  duration_s         232.70
+  fps_mean           24.09
+  loop_ms_mean       33.40
+  loop_ms_p95        46.07
+  err_mean_px        85.31
+  err_median_px      76.35
+  err_rms_px         97.31
+  err_p95_px         175.10
+  within_40px_pct    16.04
